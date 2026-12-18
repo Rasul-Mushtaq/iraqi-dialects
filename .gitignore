@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+backend/data/
+backend/models/*
+!backend/models/.gitkeep
+# Node
+frontend/node_modules/
+frontend/dist/
+.env*
