@@ -8,4 +8,9 @@ backend/models/*
 # Node
 frontend/node_modules/
 frontend/dist/
+# Secrets & environment
 .env*
+!.env.example
+!backend/.env.example
+# VS Code
+.vscode/

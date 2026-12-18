@@ -43,7 +43,15 @@ function Waveform({ peaks, color }) {
   );
 }
 
-export default function AudioRecorder({ onAnalyze, loading, result }) {
+export default function AudioRecorder({
+  onAnalyze,
+  loading,
+  result,
+  actionLabel = "Analyze voice",
+  loadingLabel = "Analyzing…",
+  showTranscribeToggle = true,
+  children = null,
+}) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [clip, setClip] = useState(null);
@@ -122,13 +130,14 @@ export default function AudioRecorder({ onAnalyze, loading, result }) {
   }
 
   const shownPeaks = result?.waveform_peaks?.length ? result.waveform_peaks : peaks;
-  const waveColor = result ? byKey[result.predicted_dialect]?.color : "#000";
+  const waveColor = result ? byKey[result.predicted_dialect]?.color ?? "#000" : "#000";
   const mmss = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
   return (
     <div>
       <div className="flex items-center gap-4 rounded-lg border-2 border-ink bg-white p-4">
         <button
+          type="button"
           onClick={recording ? stop : start}
           aria-pressed={recording}
           className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-full transition-colors ${recording ? "bg-red-700" : "bg-ink"}`}
@@ -139,7 +148,7 @@ export default function AudioRecorder({ onAnalyze, loading, result }) {
         <div>
           <p className="font-medium">{recording ? "Recording" : "Record your voice"}</p>
           <p className="text-sm text-muted">
-            {recording ? `${mmss} of 0:${MAX_SECONDS}` : `Speak naturally for 5 to ${MAX_SECONDS} seconds.`}
+            {recording ? `${mmss} of 0:${MAX_SECONDS}` : `Speak naturally for 3 to ${MAX_SECONDS} seconds.`}
           </p>
         </div>
       </div>
@@ -159,14 +168,14 @@ export default function AudioRecorder({ onAnalyze, loading, result }) {
       >
         <p className="text-sm text-muted">
           Drop an audio file here or{" "}
-          <button onClick={() => fileRef.current?.click()} className="font-medium text-ink underline underline-offset-4">
+          <button type="button" onClick={() => fileRef.current?.click()} className="font-medium text-ink underline underline-offset-4">
             choose one
           </button>
         </p>
         <input ref={fileRef} type="file" accept="audio/*" className="hidden" onChange={(e) => acceptFile(e.target.files?.[0])} />
       </div>
 
-      {err && <p className="mt-3 text-sm text-red-800">{err}</p>}
+      {err && <p role="alert" className="mt-3 text-sm text-red-800">{err}</p>}
 
       {clip && (
         <div className="mt-6 rounded-lg border border-line bg-white p-4">
@@ -180,23 +189,29 @@ export default function AudioRecorder({ onAnalyze, loading, result }) {
           </div>
           <Waveform peaks={shownPeaks} color={waveColor} />
           <audio controls src={clip.url} className="mt-3 w-full" />
+          {children}
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={transcribe} onChange={(e) => setTranscribe(e.target.checked)} className="h-4 w-4 accent-black" />
-              Show a Whisper transcript
-            </label>
+            {showTranscribeToggle ? (
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={transcribe} onChange={(e) => setTranscribe(e.target.checked)} className="h-4 w-4 accent-black" />
+                Show a Whisper transcript
+              </label>
+            ) : (
+              <span className="text-xs text-muted">Uses local Whisper STT before translation</span>
+            )}
             <button
+              type="button"
               onClick={() => onAnalyze(clip.blob, clip.filename, transcribe)}
               disabled={loading || recording}
               className="rounded-full bg-ink px-6 py-2.5 font-medium text-paper disabled:opacity-30"
             >
-              {loading ? "Analyzing…" : "Analyze voice"}
+              {loading ? loadingLabel : actionLabel}
             </button>
           </div>
         </div>
       )}
 
-      {result?.transcript && (
+      {result?.transcript && showTranscribeToggle && (
         <div className="mt-6">
           <p className="mb-2 font-medium">Transcript</p>
           <p lang="ar" dir="rtl" className="rounded-lg border border-line bg-white p-4 text-xl">

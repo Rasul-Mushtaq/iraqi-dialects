@@ -51,11 +51,12 @@ def normalize_text(text) -> str:
     return _SPACE.sub(" ", text).strip()
 
 
-def compute_class_weights(label_ids: Sequence[int]) -> np.ndarray:
-    counts = np.bincount(np.asarray(label_ids, dtype=int), minlength=len(LABELS)).astype(float)
+def compute_class_weights(label_ids: Sequence[int], num_classes: int) -> np.ndarray:
+    counts = np.bincount(np.asarray(label_ids, dtype=int), minlength=num_classes).astype(float)
     present = (counts > 0).sum()
-    weights = np.zeros(len(LABELS), dtype=float)
-    weights[counts > 0] = counts.sum() / (present * counts[counts > 0])
+    weights = np.zeros(num_classes, dtype=float)
+    if present > 0:
+        weights[counts > 0] = counts.sum() / (present * counts[counts > 0])
     return weights
 
 
@@ -98,10 +99,16 @@ def main() -> None:
 
     set_seed(args.seed)
     df = pd.read_csv(args.data)
-    df = df[df["label"].isin(LABELS)].copy()
+    df = df[df["text"].notna() & df["label"].notna()].copy()
+    df["label"] = df["label"].astype(str).str.strip()
+    df = df[df["label"] != ""].copy()
     df["text"] = df["text"].map(normalize_text)
     df = df[df["text"].str.len() > 0].reset_index(drop=True)
-    df["label_id"] = df["label"].map(LABEL2ID)
+    present = set(df["label"].unique())
+    active_labels = [l for l in LABELS if l in present] + sorted(present - set(LABELS))
+    label2id = {l: i for i, l in enumerate(active_labels)}
+    id2label = {i: l for i, l in enumerate(active_labels)}
+    df["label_id"] = df["label"].map(label2id)
 
     if "split" not in df.columns:
         sys.exit(f"{args.data} must include a 'split' column ('train', 'val', 'test').")
@@ -114,8 +121,9 @@ def main() -> None:
         train = train.drop(val.index).reset_index(drop=True)
         val = val.reset_index(drop=True)
 
-    weights = compute_class_weights(train["label_id"])
+    weights = compute_class_weights(train["label_id"], num_classes=len(active_labels))
     print(f"Device: {'cuda (' + torch.cuda.get_device_name(0) + ')' if torch.cuda.is_available() else 'cpu'}")
+    print(f"Labels: {active_labels}")
     print(f"Splits: train={len(train)} val={len(val)} test={len(test)}  class_weights={np.round(weights, 3).tolist()}")
 
     tok = AutoTokenizer.from_pretrained(args.base_model, use_fast=True)
@@ -154,9 +162,9 @@ def main() -> None:
 
     model = AutoModelForSequenceClassification.from_pretrained(
         args.base_model,
-        num_labels=len(LABELS),
-        id2label=ID2LABEL,
-        label2id=LABEL2ID,
+        num_labels=len(active_labels),
+        id2label=id2label,
+        label2id=label2id,
     )
 
     ckpt_dir = args.out.parent / "checkpoints" / "marbert"
@@ -196,7 +204,7 @@ def main() -> None:
     trainer.save_model(str(args.out))
     tok.save_pretrained(str(args.out))
     (args.out / "training_meta.json").write_text(
-        json.dumps({"base_model": args.base_model, "max_len": args.max_len, "labels": LABELS}, indent=2),
+        json.dumps({"base_model": args.base_model, "max_len": args.max_len, "labels": active_labels}, indent=2),
         encoding="utf-8",
     )
     print(f"Saved model + tokenizer to {args.out.resolve()}")
@@ -204,14 +212,15 @@ def main() -> None:
     if len(test):
         logits = trainer.predict(to_hf_dataset(test)).predictions
         y_true = test["label"].tolist()
-        y_pred = [LABELS[int(i)] for i in np.argmax(logits, axis=-1)]
+        y_pred = [active_labels[int(i)] for i in np.argmax(logits, axis=-1)]
         metrics = {
             "accuracy": float(accuracy_score(y_true, y_pred)),
             "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
-            "macro_f1": float(f1_score(y_true, y_pred, labels=LABELS, average="macro", zero_division=0)),
+            "macro_f1": float(f1_score(y_true, y_pred, labels=active_labels, average="macro", zero_division=0)),
             "n": int(len(y_true)),
+            "labels": active_labels,
         }
-        report = classification_report(y_true, y_pred, labels=LABELS, zero_division=0)
+        report = classification_report(y_true, y_pred, labels=active_labels, zero_division=0)
         (args.out / "eval_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
         (args.out / "classification_report.txt").write_text(report, encoding="utf-8")
         print("\nTest metrics:", metrics)

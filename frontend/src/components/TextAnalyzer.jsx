@@ -1,40 +1,67 @@
-import { SAMPLES, alpha, byKey, isDialectActive } from "../dialects.js";
+import { LANGUAGE_META, SAMPLES, alpha, byKey, isDialectActive } from "../dialects.js";
+import LanguageBadge from "./LanguageBadge.jsx";
+import SpeakButton from "./SpeakButton.jsx";
 
 export default function TextAnalyzer({ value, onChange, onAnalyze, loading, result, health }) {
   const attrs = result?.token_attributions ?? null;
   const color = result ? byKey[result.predicted_dialect]?.color ?? "#000" : "#000";
   const canSubmit = value.trim().length > 0 && !loading;
   const samples = SAMPLES.filter((s) => isDialectActive(s.label, health));
+  const detLang = result?.detected_language ?? null;
+  const isNonIraqi = detLang && detLang !== "iraqi_arabic" && detLang !== "unknown";
 
   const submit = () => canSubmit && onAnalyze(value.trim());
 
   return (
     <div>
-      <label htmlFor="dialect-text" className="mb-2 block font-medium">
-        Sentence in Iraqi Arabic
-      </label>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor="dialect-text" className="font-medium">
+          Sentence in Iraqi Arabic (or Kurdish / English to pre-check)
+        </label>
+        {detLang && <LanguageBadge code={detLang} />}
+      </div>
+
       <textarea
         id="dialect-text"
-        dir="rtl"
+        dir="auto"
         lang="ar"
         rows={5}
         maxLength={5000}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => (e.ctrlKey || e.metaKey) && e.key === "Enter" && submit()}
-        placeholder="اكتب جملة باللهجة العراقية…"
+        placeholder="اكتب جملة باللهجة العراقية..."
         className="w-full resize-y rounded-lg border-2 border-ink bg-white px-4 py-3 text-xl leading-loose placeholder:text-muted/60 focus:outline-none focus-visible:ring-4 focus-visible:ring-lapis/30"
       />
-      <div className="mt-3 flex items-center justify-between gap-3">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <span className="text-sm text-muted">{value.length} / 5000, Ctrl+Enter to analyze</span>
-        <button
-          onClick={submit}
-          disabled={!canSubmit}
-          className="rounded-full bg-ink px-6 py-2.5 font-medium text-paper transition-opacity disabled:opacity-30"
-        >
-          {loading ? "Analyzing…" : "Analyze text"}
-        </button>
+        <div className="flex items-center gap-2">
+          {value.trim() && (
+            <SpeakButton
+              text={value.trim()}
+              language={detLang || "iraqi_arabic"}
+              ttsBackend={health?.tts_backend || "browser"}
+              compact
+            />
+          )}
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!canSubmit}
+            className="rounded-full bg-ink px-6 py-2.5 font-medium text-paper transition-opacity disabled:opacity-30"
+          >
+            {loading ? "Analyzing..." : "Analyze text"}
+          </button>
+        </div>
       </div>
+
+      {isNonIraqi && (
+        <p className="mt-4 border-l-4 border-ochre bg-amber-50/70 px-4 py-2.5 text-sm text-ink">
+          Language pre-check detected <strong>{LANGUAGE_META[detLang]?.label || detLang}</strong>. Regional dialect scores
+          below come from the Iraqi Arabic classifier and should be treated as out-of-domain. Use the Translator workspace
+          for Kurdish or English.
+        </p>
+      )}
 
       <div className="mt-6">
         <p className="mb-2 text-sm text-muted">Try a sample</p>
@@ -42,6 +69,7 @@ export default function TextAnalyzer({ value, onChange, onAnalyze, loading, resu
           {samples.map((s) => (
             <button
               key={s.city}
+              type="button"
               onClick={() => {
                 onChange(s.text);
                 onAnalyze(s.text);

@@ -3,13 +3,64 @@
 @tailwind utilities;
 
 @layer base {
-  html { -webkit-text-size-adjust: 100%; }
-  body { @apply bg-paper text-ink font-sans antialiased; font-feature-settings: "tnum" 1; }
-  [lang="ar"] { line-height: 1.9; }
-  ::selection { background: #1F4FA3; color: #fff; }
-  :focus-visible { outline: 2px solid #000; outline-offset: 2px; }
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    font-feature-settings: "tnum" 1;
+  }
+  [lang="ar"],
+  [lang="ckb"] {
+    line-height: 1.9;
+  }
+  [lang="ckb"] {
+    font-family: "Vazirmatn", "Noto Naskh Arabic", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  }
+  ::selection {
+    background: #1F4FA3;
+    color: #fff;
+  }
+  :focus-visible {
+    outline: 2px solid #000;
+    outline-offset: 2px;
+  }
+}
+
+@keyframes pulse-gentle {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.03); opacity: 0.9; }
+}
+
+@keyframes float-sleuth {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+
+.sleuth-thinking {
+  animation: pulse-gentle 1.8s ease-in-out infinite;
+}
+
+.sleuth-guessing {
+  animation: float-sleuth 2.4s ease-in-out infinite;
+}
+
+.skeleton-line {
+  background: linear-gradient(90deg, #ECEAE3 25%, #F6F5F0 50%, #ECEAE3 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important; }
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }

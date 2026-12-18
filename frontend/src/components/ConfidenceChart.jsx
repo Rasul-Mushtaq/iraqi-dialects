@@ -1,4 +1,4 @@
-import { DIALECTS, MODEL_LABELS, MODEL_IDS, byKey, getDialectMeta, isDialectActive } from "../dialects.js";
+import { DIALECTS, LANGUAGE_META, MODEL_LABELS, MODEL_IDS, byKey, getDialectMeta, isDialectActive } from "../dialects.js";
 
 function ModelToggle({ kind, tier, onChange, health, disabled }) {
   return (
@@ -29,6 +29,7 @@ function ModelToggle({ kind, tier, onChange, health, disabled }) {
 
 export default function ConfidenceChart({ result, kind, tier, onTierChange, loading, health, history }) {
   const winner = result ? getDialectMeta(result.predicted_dialect) : null;
+  const langInfo = result?.detected_language ? LANGUAGE_META[result.detected_language] : null;
   const extraKeys = Object.keys(result?.probabilities ?? {}).filter((k) => !byKey[k]);
   const allDialects = [...DIALECTS, ...extraKeys.map((k) => getDialectMeta(k))];
   const isRowActive = (d) =>
@@ -48,8 +49,16 @@ export default function ConfidenceChart({ result, kind, tier, onTierChange, load
       <div className={`mt-5 rounded-2xl border-2 border-ink bg-white p-6 transition-opacity ${loading ? "opacity-50" : ""}`}>
         {winner ? (
           <>
-            <p className="text-sm text-muted">{result.is_uncertain ? "Closest match (uncertain)" : "Most likely"}</p>
-            <p lang="ar" dir="rtl" className="text-right text-7xl font-bold leading-tight" style={{ color: winner.color }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted">{result.is_uncertain ? "Closest match (uncertain)" : "Most likely"}</p>
+              {langInfo && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-paper px-2.5 py-0.5 text-xs font-medium">
+                  <span className="h-2 w-2 rounded-full" style={{ background: langInfo.color }} />
+                  {langInfo.label}
+                </span>
+              )}
+            </div>
+            <p lang="ar" dir="rtl" className="mt-1 text-right text-7xl font-bold leading-tight" style={{ color: winner.color }}>
               {winner.ar || winner.key}
             </p>
             <p className="text-xl font-medium">
@@ -58,8 +67,8 @@ export default function ConfidenceChart({ result, kind, tier, onTierChange, load
             {result.is_uncertain && (
               <p className="mt-3 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-muted">
                 {result.uncertainty_reason === "close_regions"
-                  ? "Ambiguous or shared Iraqi phrasing—top regions are close."
-                  : "Ambiguous or shared Iraqi phrasing—confidence across regions is low."}
+                  ? "Ambiguous or shared Iraqi phrasing: top regions are close."
+                  : "Ambiguous or shared Iraqi phrasing: confidence across regions is low."}
               </p>
             )}
           </>
@@ -90,7 +99,7 @@ export default function ConfidenceChart({ result, kind, tier, onTierChange, load
                   {r.key} <span lang="ar" className="text-muted">{r.ar}</span>
                 </span>
                 <span className={r.active ? "tabular-nums" : "text-xs text-muted"}>
-                  {!r.active ? "No training data yet" : result ? `${(r.p * 100).toFixed(1)}%` : "–"}
+                  {!r.active ? "Planned, no verified data" : result ? `${(r.p * 100).toFixed(1)}%` : "–"}
                 </span>
               </div>
               <div className="h-2 rounded-full bg-line/70">
@@ -134,8 +143,8 @@ export default function ConfidenceChart({ result, kind, tier, onTierChange, load
                     <td className="py-1.5 pr-3">{h.model_used}</td>
                     <td className="max-w-[9rem] truncate py-1.5 pr-3" dir="auto">{h.input}</td>
                     <td className="py-1.5 pr-3">
-                      <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: byKey[h.predicted_dialect]?.color }} />
-                      {h.predicted_dialect} {Math.round(h.probabilities[h.predicted_dialect] * 100)}%
+                      <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: getDialectMeta(h.predicted_dialect).color }} />
+                      {h.predicted_dialect} {Math.round((h.probabilities[h.predicted_dialect] ?? 0) * 100)}%
                     </td>
                     <td className="py-1.5 text-right tabular-nums">{h.inference_ms} ms</td>
                   </tr>

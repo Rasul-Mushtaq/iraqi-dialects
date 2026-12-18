@@ -17,9 +17,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.services.preprocessing import (CHUNK_SAMPLES, DATA_DIR, LABEL2ID, LABELS, MODELS_DIR, TARGET_SR,
+from app.services.preprocessing import (CHUNK_SAMPLES, DATA_DIR, LABELS, MODELS_DIR, TARGET_SR,
                                         AudioDecodeError, load_audio_file, mfcc_features, prepare_chunks)
-from ml.evaluate import build_weighted_trainer, class_weights, hf_compute_metrics, make_training_args, save_report
+from ml.evaluate import build_weighted_trainer, class_weights, make_hf_compute_metrics, make_training_args, save_report
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("train_audio")
@@ -92,17 +92,17 @@ def train_mfcc(df: pd.DataFrame, args) -> None:
         for f in np.unique(fte):
             y_true.append(df.loc[f, "label"])
             y_pred.append(classes[int(proba[fte == f].mean(axis=0).argmax())])
-        save_report(y_true, y_pred, f"audio_mfcc_{args.clf}")
+        save_report(y_true, y_pred, f"audio_mfcc_{args.clf}", labels=classes)
 
     out = MODELS_DIR / "audio_mfcc.joblib"
     out.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"model": model, "classes": classes, "kind": args.clf,
+    joblib.dump({"model": model, "classes": classes, "labels": classes, "kind": args.clf,
                  "features": "mfcc40+delta+delta2 mean/std (240)"}, out)
     log.info("Saved %s", out)
 
 
 # ------------------------------------------------------------------ wav2vec2-XLSR
-def build_chunk_index(df: pd.DataFrame, cache: Path) -> pd.DataFrame:
+def build_chunk_index(df: pd.DataFrame, cache: Path, label2id: dict) -> pd.DataFrame:
     cache.mkdir(parents=True, exist_ok=True)
     rows = []
     for i, row in enumerate(df.itertuples()):
@@ -116,7 +116,7 @@ def build_chunk_index(df: pd.DataFrame, cache: Path) -> pd.DataFrame:
                 p = cache / f"{key}_{k}.npy"
                 np.save(p, c.astype(np.float32))
                 paths.append(str(p))
-        rows += [{"chunk_path": p, "labels": LABEL2ID[row.label], "file_id": int(row.Index), "split": row.split}
+        rows += [{"chunk_path": p, "labels": label2id[str(row.label)], "file_id": int(row.Index), "split": row.split}
                  for p in paths]
         if (i + 1) % 200 == 0:
             log.info("  chunked %d/%d clips", i + 1, len(df))
@@ -130,7 +130,11 @@ def train_w2v2(df: pd.DataFrame, args) -> None:
                               set_seed)
 
     set_seed(args.seed)
-    idx = build_chunk_index(df, DATA_DIR / "cache" / "w2v2_chunks")
+    present = set(df["label"].astype(str).unique())
+    active_labels = [l for l in LABELS if l in present] + sorted(present - set(LABELS))
+    label2id = {l: i for i, l in enumerate(active_labels)}
+    id2label = {i: l for i, l in enumerate(active_labels)}
+    idx = build_chunk_index(df, DATA_DIR / "cache" / "w2v2_chunks", label2id)
     train, val, test = (idx[idx["split"] == s].reset_index(drop=True) for s in ("train", "val", "test"))
     if val.empty:
         val = train.sample(frac=0.1, random_state=args.seed)
@@ -152,13 +156,13 @@ def train_w2v2(df: pd.DataFrame, args) -> None:
         ds.set_transform(transform)
         return ds
 
-    weights = class_weights(train["labels"])
-    log.info("chunks train=%d val=%d test=%d  class weights=%s", len(train), len(val), len(test),
+    weights = class_weights(train["labels"], num_classes=len(active_labels))
+    log.info("labels=%s chunks train=%d val=%d test=%d  class weights=%s", active_labels, len(train), len(val), len(test),
              np.round(weights, 3).tolist())
 
     model = AutoModelForAudioClassification.from_pretrained(
-        args.base_model, num_labels=len(LABELS), id2label={i: l for i, l in enumerate(LABELS)},
-        label2id=LABEL2ID)
+        args.base_model, num_labels=len(active_labels), id2label=id2label,
+        label2id=label2id)
     model.freeze_feature_encoder()  # keep the CNN front-end frozen; fine-tune transformer + head
 
     targs = make_training_args(
@@ -173,7 +177,7 @@ def train_w2v2(df: pd.DataFrame, args) -> None:
     )
     Trainer = build_weighted_trainer()
     trainer = Trainer(model=model, args=targs, train_dataset=to_ds(train), eval_dataset=to_ds(val),
-                      compute_metrics=hf_compute_metrics, class_weights=weights,
+                      compute_metrics=make_hf_compute_metrics(active_labels), class_weights=weights,
                       callbacks=[EarlyStoppingCallback(early_stopping_patience=args.patience)])
     trainer.train()
 
@@ -181,7 +185,7 @@ def train_w2v2(df: pd.DataFrame, args) -> None:
     out.mkdir(parents=True, exist_ok=True)
     trainer.save_model(str(out))
     fe.save_pretrained(str(out))
-    (out / "training_meta.json").write_text(json.dumps({"base_model": args.base_model, "labels": LABELS,
+    (out / "training_meta.json").write_text(json.dumps({"base_model": args.base_model, "labels": active_labels,
                                                         "chunk_seconds": CHUNK_SAMPLES / TARGET_SR}, indent=2))
     log.info("Saved %s", out)
 
@@ -191,9 +195,9 @@ def train_w2v2(df: pd.DataFrame, args) -> None:
         y_true, y_pred = [], []
         for f in test["file_id"].unique():
             mask = (test["file_id"] == f).to_numpy()
-            y_true.append(LABELS[int(test.loc[mask, "labels"].iloc[0])])
-            y_pred.append(LABELS[int(probs[mask].mean(axis=0).argmax())])
-        save_report(y_true, y_pred, "audio_wav2vec2")
+            y_true.append(active_labels[int(test.loc[mask, "labels"].iloc[0])])
+            y_pred.append(active_labels[int(probs[mask].mean(axis=0).argmax())])
+        save_report(y_true, y_pred, "audio_wav2vec2", labels=active_labels)
 
 
 def main() -> None:

@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app.services.preprocessing import DATA_DIR, LABEL2ID, LABELS, MODELS_DIR, normalize_text
-from ml.evaluate import build_weighted_trainer, class_weights, hf_compute_metrics, make_training_args, save_report
+from app.services.preprocessing import DATA_DIR, LABELS, MODELS_DIR, normalize_text
+from ml.evaluate import build_weighted_trainer, class_weights, make_hf_compute_metrics, make_training_args, save_report
 
 
 def main() -> None:
@@ -40,8 +40,16 @@ def main() -> None:
     if not args.data.exists():
         sys.exit(f"{args.data} not found. Run `python -m ml.data_loader` first.")
     df = pd.read_csv(args.data)
+    df = df[df["text"].notna() & df["label"].notna()].copy()
+    df["label"] = df["label"].astype(str).str.strip()
+    df = df[df["label"] != ""].copy()
     df["text"] = df["text"].map(normalize_text)
-    df["label_id"] = df["label"].map(LABEL2ID)
+    df = df[df["text"].str.len() > 0].reset_index(drop=True)
+    present = set(df["label"].unique())
+    active_labels = [l for l in LABELS if l in present] + sorted(present - set(LABELS))
+    label2id = {l: i for i, l in enumerate(active_labels)}
+    id2label = {i: l for i, l in enumerate(active_labels)}
+    df["label_id"] = df["label"].map(label2id)
     train, val, test = (df[df["split"] == s] for s in ("train", "val", "test"))
     if val.empty:  # carve a validation set out of train if the loader produced none
         val = train.sample(frac=0.1, random_state=args.seed)
@@ -55,12 +63,12 @@ def main() -> None:
                       remove_columns=["text"])
 
     train_ds, val_ds = to_ds(train), to_ds(val)
-    weights = class_weights(train["label_id"])
-    print(f"train={len(train)} val={len(val)} test={len(test)}  class weights={np.round(weights, 3).tolist()}")
+    weights = class_weights(train["label_id"], num_classes=len(active_labels))
+    print(f"labels={active_labels} train={len(train)} val={len(val)} test={len(test)}  class weights={np.round(weights, 3).tolist()}")
 
     model = AutoModelForSequenceClassification.from_pretrained(
-        args.base_model, num_labels=len(LABELS),
-        id2label={i: l for i, l in enumerate(LABELS)}, label2id=LABEL2ID)
+        args.base_model, num_labels=len(active_labels),
+        id2label=id2label, label2id=label2id)
 
     targs = make_training_args(
         output_dir=str(MODELS_DIR / "checkpoints" / "marbert"),
@@ -74,7 +82,7 @@ def main() -> None:
     Trainer = build_weighted_trainer()
     trainer = Trainer(
         model=model, args=targs, train_dataset=train_ds, eval_dataset=val_ds,
-        data_collator=DataCollatorWithPadding(tok), compute_metrics=hf_compute_metrics,
+        data_collator=DataCollatorWithPadding(tok), compute_metrics=make_hf_compute_metrics(active_labels),
         callbacks=[EarlyStoppingCallback(early_stopping_patience=args.patience)], class_weights=weights,
     )
     trainer.train()
@@ -83,12 +91,12 @@ def main() -> None:
     trainer.save_model(str(args.out))
     tok.save_pretrained(str(args.out))
     (args.out / "training_meta.json").write_text(json.dumps(
-        {"base_model": args.base_model, "max_len": args.max_len, "labels": LABELS}, indent=2))
+        {"base_model": args.base_model, "max_len": args.max_len, "labels": active_labels}, indent=2))
     print(f"Saved {args.out}")
 
     if len(test):
         logits = trainer.predict(to_ds(test)).predictions
-        save_report(test["label"].tolist(), [LABELS[i] for i in logits.argmax(-1)], "text_marbert")
+        save_report(test["label"].tolist(), [active_labels[int(i)] for i in logits.argmax(-1)], "text_marbert", labels=active_labels)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import inspect
 import json
 import sys
 from pathlib import Path
-from typing import Dict, Sequence
+from typing import Dict, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -87,19 +87,26 @@ def save_report(
 
 
 # ---------------------------------------------------------------- Hugging Face helpers
-def hf_compute_metrics(eval_pred) -> Dict[str, float]:
-    logits, labels = eval_pred
+def hf_compute_metrics(eval_pred, labels: Sequence[str] = LABELS) -> Dict[str, float]:
+    logits, label_ids = eval_pred
     preds = np.argmax(logits, axis=-1)
-    m = compute_metrics([LABELS[i] for i in labels], [LABELS[i] for i in preds])
+    active = list(labels)
+    y_true = [active[int(i)] for i in label_ids if 0 <= int(i) < len(active)]
+    y_pred = [active[int(p)] for i, p in zip(label_ids, preds) if 0 <= int(i) < len(active)]
+    m = compute_metrics(y_true, y_pred, labels=active)
     return {"macro_f1": m["macro_f1"], "balanced_accuracy": m["balanced_accuracy"], "accuracy": m["accuracy"]}
 
 
-def class_weights(label_ids: Sequence[int]) -> np.ndarray:
-    """'balanced' weights; classes absent from training get weight 0."""
-    counts = np.bincount(np.asarray(label_ids, dtype=int), minlength=len(LABELS)).astype(float)
+def class_weights(label_ids: Sequence[int], num_classes: Optional[int] = None) -> np.ndarray:
+    """'balanced' weights supporting dynamic class counts; absent classes get weight 0."""
+    arr = np.asarray(label_ids, dtype=int)
+    inferred = int(arr.max()) + 1 if arr.size else len(LABELS)
+    n_cls = max(num_classes or len(LABELS), inferred)
+    counts = np.bincount(arr, minlength=n_cls).astype(float)
     present = (counts > 0).sum()
-    w = np.zeros(len(LABELS))
-    w[counts > 0] = counts.sum() / (present * counts[counts > 0])
+    w = np.zeros(n_cls)
+    if present > 0:
+        w[counts > 0] = counts.sum() / (present * counts[counts > 0])
     return w
 
 
@@ -174,7 +181,8 @@ def main() -> None:
             sys.exit(f"Model '{args.model}' failed to load; check server logs.")
         y_true.append(row.label)
         y_pred.append(res["predicted_dialect"])
-    save_report(y_true, y_pred, f"eval_{args.task}_{args.model}")
+    active_labels = svc.active_labels() if hasattr(svc, "active_labels") else list(LABELS)
+    save_report(y_true, y_pred, f"eval_{args.task}_{args.model}", labels=active_labels)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .lang_detect import detect_language, language_display_name
 from .preprocessing import LABELS, MODELS_DIR, normalize_text, tokenize
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,13 @@ def assess_uncertainty(probabilities: Dict[str, float]) -> Tuple[bool, Optional[
 
 
 def _attributions(tokens: List[str], scores: np.ndarray) -> List[dict]:
-    scores = np.clip(np.asarray(scores, dtype=float), 0, None)
+    if not tokens:
+        return []
+    scores = np.nan_to_num(np.asarray(scores, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+    scores = np.clip(scores, 0, None)
     top = float(scores.max()) if scores.size else 0.0
-    top = top or 1.0
+    if top <= 0.0:
+        return [{"token": t, "weight": 0.0} for t in tokens]
     return [{"token": t, "weight": round(float(s) / top, 4)} for t, s in zip(tokens, scores)]
 
 
@@ -86,14 +91,14 @@ def heuristic_predict(text: str) -> Tuple[np.ndarray, List[dict]]:
         if "ق" in tok and not has_g:
             s[_IDX["Northern"]] += 0.3           # /q/ retained as [q]
         if "گ" in tok:
-            s[[_IDX["Baghdadi"], _IDX["Southern"], ]] += 0.2   # /q/ -> [g] (gelet)
+            s[[_IDX["Baghdadi"], _IDX["Southern"]]] += 0.2   # /q/ -> [g] (gelet)
         if "چ" in tok:
-            s[[_IDX["Baghdadi"], _IDX["Southern"]]] += 0.2                  # /k/ -> [tʃ]
+            s[[_IDX["Baghdadi"], _IDX["Southern"]]] += 0.2   # /k/ -> [tʃ]
             s[_IDX["Southern"]] += 0.1
     total = per_token.sum(axis=0) if len(tokens) else np.zeros(len(LABELS))
     probs = np.full(len(LABELS), 1 / len(LABELS)) if total.sum() == 0 else _softmax(total * 0.8)
     cls = int(probs.argmax())
-    return probs, _attributions(tokens, per_token[:, cls] if len(tokens) else [])
+    return probs, _attributions(tokens, per_token[:, cls] if len(tokens) else np.array([]))
 
 
 class TextInferenceService:
@@ -170,26 +175,49 @@ class TextInferenceService:
                 return list(bundle.get("labels") or bundle.get("classes") or LABELS)
         return list(LABELS)
 
+    def _resolve_active_model(self, model_type: str) -> Tuple[str, str]:
+        order = [model_type] + [m for m in ("marbert", "svm") if m != model_type]
+        for name in order:
+            if self.is_trained(name):
+                return name, "trained"
+        return "heuristic", "heuristic_demo"
+
     # ------------------------------------------------------------------ engines
     @staticmethod
     def _predict_svm(bundle, norm: str):
         pipe = bundle["pipeline"]
-        labels = list(bundle.get("labels") or bundle.get("classes") or LABELS)
+        bundle_classes = list(bundle.get("classes") or getattr(pipe, "classes_", []) or LABELS)
+        labels = list(bundle.get("labels") or bundle_classes or LABELS)
         idx_map = {lab: i for i, lab in enumerate(labels)}
         proba = pipe.predict_proba([norm])[0]
-        probs = np.zeros(len(labels))
-        for cls, p in zip(pipe.classes_, proba):
+        probs = np.zeros(len(labels), dtype=float)
+        pipe_classes = list(getattr(pipe, "classes_", bundle_classes))
+        for cls, p in zip(pipe_classes, proba):
             if cls in idx_map:
-                probs[idx_map[cls]] = p
+                probs[idx_map[cls]] = float(p)
         if probs.sum() > 0:
             probs /= probs.sum()
+        else:
+            probs = np.full(len(labels), 1.0 / max(1, len(labels)))
         pred = labels[int(probs.argmax())]
         tokens = tokenize(norm)
-        if not tokens or pred not in bundle["classes"]:
+        coef = bundle.get("coef")
+        if not tokens or coef is None or pred not in bundle_classes:
             return labels, probs, []
-        features = pipe.named_steps["features"]
-        row = bundle["coef"][bundle["classes"].index(pred)]
-        contrib = np.asarray(features.transform(tokens) @ row).ravel()  # each token scored as its own doc
+        coef_arr = np.asarray(coef)
+        cls_pos = bundle_classes.index(pred)
+        if coef_arr.ndim != 2 or cls_pos >= coef_arr.shape[0]:
+            return labels, probs, []
+        features = pipe.named_steps.get("features")
+        if features is None:
+            return labels, probs, []
+        row = coef_arr[cls_pos]
+        mat = features.transform(tokens)
+        if mat.shape[1] != row.shape[0]:
+            return labels, probs, []
+        contrib = np.asarray(mat @ row).ravel()  # each token scored as its own doc
+        if contrib.size == 0:
+            return labels, probs, _attributions(tokens, np.zeros(len(tokens)))
         return labels, probs, _attributions(tokens, contrib)
 
     @staticmethod
@@ -210,16 +238,19 @@ class TextInferenceService:
         logits[cls].backward()
         scores = (embeds.grad[0] * embeds[0]).sum(dim=-1).abs().detach().cpu().numpy()
 
-        id2label = model.config.id2label
+        raw_id2label = getattr(model.config, "id2label", None) or {i: l for i, l in enumerate(LABELS)}
+        id2label = {int(k): v for k, v in raw_id2label.items()}
         labels = [id2label[i] for i in sorted(id2label)]
         idx_map = {lab: i for i, lab in enumerate(labels)}
-        probs = np.zeros(len(labels))
+        probs = np.zeros(len(labels), dtype=float)
         for i, p in enumerate(probs_t.detach().cpu().numpy()):
-            lab = id2label[i]
+            lab = id2label.get(i)
             if lab in idx_map:
-                probs[idx_map[lab]] = p
+                probs[idx_map[lab]] = float(p)
         if probs.sum() > 0:
             probs /= probs.sum()
+        else:
+            probs = np.full(len(labels), 1.0 / max(1, len(labels)))
 
         agg: Dict[int, float] = {}
         for pos, wid in enumerate(word_ids):
@@ -228,14 +259,17 @@ class TextInferenceService:
         words, vals = [], []
         for wid in sorted(agg):
             span = enc.word_to_chars(0, wid)
+            if span is None:
+                continue
             words.append(norm[span.start:span.end])
             vals.append(agg[wid])
-        return labels, probs, _attributions(words, np.array(vals))
+        return labels, probs, _attributions(words, np.array(vals) if vals else np.array([]))
 
     # ------------------------------------------------------------------ public
     def predict(self, text: str, model_type: str = "marbert") -> dict:
         t0 = time.perf_counter()
         norm = normalize_text(text)
+        det_lang, _ = detect_language(text)
         order = [model_type] + [m for m in ("marbert", "svm") if m != model_type]
         used, note, mode = "heuristic", None, "heuristic_demo"
         labels, probs, attrs = list(LABELS), None, None
@@ -252,6 +286,12 @@ class TextInferenceService:
             probs, attrs = heuristic_predict(norm)
             note = ("No trained text model found in backend/models; this is the lexicon heuristic demo, "
                     "not a trained classifier.")
+        if det_lang not in ("iraqi_arabic", "unknown"):
+            lang_msg = (
+                f"Input appears to be {language_display_name(det_lang)} rather than Iraqi Arabic; "
+                "regional dialect scores apply only to Iraqi Arabic text."
+            )
+            note = f"{note} {lang_msg}" if note else lang_msg
         prob_map = probs_dict(probs, labels=labels)
         is_uncertain, uncertainty_reason = assess_uncertainty(prob_map)
         return {
@@ -264,14 +304,16 @@ class TextInferenceService:
             "mode": mode,
             "inference_ms": int((time.perf_counter() - t0) * 1000),
             "note": note,
+            "detected_language": det_lang,
         }
 
     def predict_batch(self, texts: List[str], model_type: str = "marbert") -> dict:
         t0 = time.perf_counter()
         results = []
         uncertain_count = 0
-        last_used = "heuristic"
-        last_mode = "heuristic_demo"
+        default_used, default_mode = self._resolve_active_model(model_type)
+        used_models: List[str] = []
+        batch_mode = default_mode
         for idx, raw_text in enumerate(texts):
             if len(raw_text) > 5000 or not normalize_text(raw_text):
                 err = "Text exceeds 5000 characters." if len(raw_text) > 5000 else "Text is empty after normalisation."
@@ -282,16 +324,17 @@ class TextInferenceService:
                     "probabilities": {},
                     "is_uncertain": False,
                     "uncertainty_reason": None,
-                    "model_used": last_used,
-                    "mode": last_mode,
+                    "model_used": default_used,
+                    "mode": default_mode,
                     "inference_ms": 0,
                     "note": None,
                     "error": err,
+                    "detected_language": None,
                 })
                 continue
             res = self.predict(raw_text, model_type=model_type)
-            last_used = res["model_used"]
-            last_mode = res["mode"]
+            used_models.append(res["model_used"])
+            batch_mode = res["mode"]
             if res["is_uncertain"]:
                 uncertain_count += 1
             results.append({
@@ -306,13 +349,17 @@ class TextInferenceService:
                 "inference_ms": res["inference_ms"],
                 "note": res["note"],
                 "error": None,
+                "detected_language": res.get("detected_language"),
             })
+        resolved_used = used_models[0] if used_models else default_used
+        if used_models and len(set(used_models)) > 1:
+            resolved_used = ",".join(dict.fromkeys(used_models))
         return {
             "results": results,
             "total": len(results),
             "uncertain_count": uncertain_count,
-            "model_used": last_used,
-            "mode": last_mode,
+            "model_used": resolved_used,
+            "mode": batch_mode,
             "total_inference_ms": int((time.perf_counter() - t0) * 1000),
         }
 
